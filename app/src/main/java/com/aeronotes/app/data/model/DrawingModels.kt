@@ -18,8 +18,7 @@ enum class DrawingTool {
     PEN,
     HIGHLIGHTER,
     ERASER,
-    AI_LASSO,
-    HAND
+    AI_LASSO
 }
 
 enum class PaperTemplate(val displayName: String) {

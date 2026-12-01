@@ -44,6 +44,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -152,138 +153,140 @@ fun NoteCanvas(
             }
         }
 
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .pointerInput(
-                    pageId,
-                    activeTool,
-                    palmRejectionEnabled,
-                    effectiveScale,
-                    panOffset
-                ) {
-                    awaitEachGesture {
-                        val firstDown = awaitFirstDown(requireUnconsumed = false)
-                        val pointerType = firstDown.type
+        val latestZoom by rememberUpdatedState(zoom)
+        val latestPan by rememberUpdatedState(panOffset)
+        val latestBaseFitScale by rememberUpdatedState(baseFitScale)
+        val latestActiveTool by rememberUpdatedState(activeTool)
+        val latestPalmRejection by rememberUpdatedState(palmRejectionEnabled)
+        val latestOnZoomPanChange by rememberUpdatedState(onZoomPanChange)
+        val latestOnCommitStroke by rememberUpdatedState(onCommitStroke)
+        val latestOnEraseAt by rememberUpdatedState(onEraseAt)
+        val latestOnLassoCompleted by rememberUpdatedState(onLassoCompleted)
 
-                        val effectiveTool = when {
-                            pointerType == PointerType.Eraser -> DrawingTool.ERASER
-                            palmRejectionEnabled && pointerType == PointerType.Touch && activeTool != DrawingTool.AI_LASSO ->
-                                DrawingTool.HAND
-                            else -> activeTool
-                        }
+        Box(modifier = Modifier.fillMaxSize()) {
+            Canvas(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(pageId) {
+                        awaitEachGesture {
+                            val firstDown = awaitFirstDown(requireUnconsumed = true)
+                            val pointerType = firstDown.type
 
-                        var isPanZoomGesture = effectiveTool == DrawingTool.HAND
-                        activeStrokePoints.clear()
-                        activeLassoPoints.clear()
+                            val isEraserPointer = pointerType == PointerType.Eraser
+                            val isFingerPanOnly = latestPalmRejection && pointerType == PointerType.Touch && !isEraserPointer
+                            val toolForGesture = if (isEraserPointer) DrawingTool.ERASER else latestActiveTool
 
-                        if (!isPanZoomGesture) {
-                            val startPt = screenToPage(firstDown.position).copy(
-                                pressure = firstDown.pressure.coerceIn(0.15f, 1.0f)
-                            )
-                            when (effectiveTool) {
-                                DrawingTool.PEN, DrawingTool.HIGHLIGHTER -> {
-                                    isDrawingLive = true
-                                    activeStrokePoints.add(startPt)
-                                }
-                                DrawingTool.AI_LASSO -> {
-                                    isDrawingLive = true
-                                    activeLassoPoints.add(startPt)
-                                }
-                                DrawingTool.ERASER -> {
-                                    onEraseAt(startPt)
-                                }
-                                DrawingTool.HAND -> Unit
+                            var isPanZoomGesture = isFingerPanOnly
+                            activeStrokePoints.clear()
+                            activeLassoPoints.clear()
+
+                            var currentZoom = latestZoom
+                            var currentPan = latestPan
+
+                            fun gestureScreenToPage(screen: Offset, pressure: Float): StrokePoint {
+                                val scaleNow = latestBaseFitScale * currentZoom
+                                val px = (screen.x - currentPan.x) / scaleNow
+                                val py = (screen.y - currentPan.y) / scaleNow
+                                return StrokePoint(px, py, pressure.coerceIn(0.15f, 1.0f))
                             }
-                        }
 
-                        var prevPanZoom = Pair(zoom, panOffset)
-                        var currentZoom = zoom
-                        var currentPan = panOffset
-
-                        while (true) {
-                            val event = awaitPointerEvent()
-                            val activePointers = event.changes.filter { it.pressed }
-
-                            if (activePointers.size >= 2) {
-                                // Switch to 2-finger pinch-zoom & pan immediately
-                                if (isDrawingLive) {
-                                    activeStrokePoints.clear()
-                                    activeLassoPoints.clear()
-                                    isDrawingLive = false
+                            if (!isPanZoomGesture) {
+                                val startPt = gestureScreenToPage(firstDown.position, firstDown.pressure)
+                                when (toolForGesture) {
+                                    DrawingTool.PEN, DrawingTool.HIGHLIGHTER -> {
+                                        isDrawingLive = true
+                                        activeStrokePoints.add(startPt)
+                                    }
+                                    DrawingTool.AI_LASSO -> {
+                                        isDrawingLive = true
+                                        activeLassoPoints.add(startPt)
+                                    }
+                                    DrawingTool.ERASER -> {
+                                        latestOnEraseAt(startPt)
+                                    }
                                 }
-                                isPanZoomGesture = true
-                                val zoomChange = event.calculateZoom()
-                                val panChange = event.calculatePan()
-                                val centroid = event.calculateCentroid(useCurrent = true)
+                            }
 
-                                val newZoom = (currentZoom * zoomChange).coerceIn(0.45f, 4.0f)
-                                val actualZoomFactor = newZoom / currentZoom
-                                currentPan = (currentPan - centroid) * actualZoomFactor + centroid + panChange
-                                currentZoom = newZoom
-                                onZoomPanChange(currentZoom, currentPan)
-                                event.changes.forEach { if (it.positionChanged()) it.consume() }
-                            } else if (activePointers.size == 1) {
-                                val change = activePointers[0]
-                                if (isPanZoomGesture) {
-                                    val delta = change.position - change.previousPosition
-                                    currentPan += delta
-                                    onZoomPanChange(currentZoom, currentPan)
-                                    if (change.positionChanged()) change.consume()
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val activePointers = event.changes.filter { it.pressed }
+
+                                if (activePointers.size >= 2) {
+                                    // Switch to 2-finger pinch-zoom & pan immediately
+                                    if (isDrawingLive) {
+                                        activeStrokePoints.clear()
+                                        activeLassoPoints.clear()
+                                        isDrawingLive = false
+                                    }
+                                    isPanZoomGesture = true
+                                    val zoomChange = event.calculateZoom()
+                                    val panChange = event.calculatePan()
+                                    val centroid = event.calculateCentroid(useCurrent = true)
+
+                                    val newZoom = (currentZoom * zoomChange).coerceIn(0.45f, 4.0f)
+                                    val actualZoomFactor = newZoom / currentZoom
+                                    currentPan = (currentPan - centroid) * actualZoomFactor + centroid + panChange
+                                    currentZoom = newZoom
+                                    latestOnZoomPanChange(currentZoom, currentPan)
+                                    event.changes.forEach { if (it.positionChanged()) it.consume() }
+                                } else if (activePointers.size == 1) {
+                                    val change = activePointers[0]
+                                    if (isPanZoomGesture) {
+                                        val delta = change.position - change.previousPosition
+                                        if (delta != Offset.Zero) {
+                                            currentPan += delta
+                                            latestOnZoomPanChange(currentZoom, currentPan)
+                                        }
+                                        if (change.positionChanged()) change.consume()
+                                    } else {
+                                        val pt = gestureScreenToPage(change.position, change.pressure)
+                                        when (toolForGesture) {
+                                            DrawingTool.PEN, DrawingTool.HIGHLIGHTER -> {
+                                                val last = activeStrokePoints.lastOrNull()
+                                                if (last == null || hypot(pt.x - last.x, pt.y - last.y) >= 1.5f) {
+                                                    activeStrokePoints.add(pt)
+                                                }
+                                                change.consume()
+                                            }
+                                            DrawingTool.AI_LASSO -> {
+                                                val last = activeLassoPoints.lastOrNull()
+                                                if (last == null || hypot(pt.x - last.x, pt.y - last.y) >= 4f) {
+                                                    activeLassoPoints.add(pt)
+                                                }
+                                                change.consume()
+                                            }
+                                            DrawingTool.ERASER -> {
+                                                latestOnEraseAt(pt)
+                                                change.consume()
+                                            }
+                                        }
+                                    }
                                 } else {
-                                    val pt = screenToPage(change.position).copy(
-                                        pressure = change.pressure.coerceIn(0.15f, 1.0f)
-                                    )
-                                    when (effectiveTool) {
-                                        DrawingTool.PEN, DrawingTool.HIGHLIGHTER -> {
-                                            val last = activeStrokePoints.lastOrNull()
-                                            if (last == null || hypot(pt.x - last.x, pt.y - last.y) >= 1.5f) {
-                                                activeStrokePoints.add(pt)
-                                            }
-                                            change.consume()
-                                        }
-                                        DrawingTool.AI_LASSO -> {
-                                            val last = activeLassoPoints.lastOrNull()
-                                            if (last == null || hypot(pt.x - last.x, pt.y - last.y) >= 4f) {
-                                                activeLassoPoints.add(pt)
-                                            }
-                                            change.consume()
-                                        }
-                                        DrawingTool.ERASER -> {
-                                            onEraseAt(pt)
-                                            change.consume()
-                                        }
-                                        DrawingTool.HAND -> Unit
-                                    }
+                                    break
                                 }
-                            } else {
-                                // All fingers lifted
-                                break
                             }
-                        }
 
-                        if (!isPanZoomGesture) {
-                            when (effectiveTool) {
-                                DrawingTool.PEN, DrawingTool.HIGHLIGHTER -> {
-                                    if (activeStrokePoints.isNotEmpty()) {
-                                        onCommitStroke(activeStrokePoints.toList())
+                            if (!isPanZoomGesture) {
+                                when (toolForGesture) {
+                                    DrawingTool.PEN, DrawingTool.HIGHLIGHTER -> {
+                                        if (activeStrokePoints.isNotEmpty()) {
+                                            latestOnCommitStroke(activeStrokePoints.toList())
+                                        }
                                     }
-                                }
-                                DrawingTool.AI_LASSO -> {
-                                    if (activeLassoPoints.size >= 4) {
-                                        onLassoCompleted(activeLassoPoints.toList())
+                                    DrawingTool.AI_LASSO -> {
+                                        if (activeLassoPoints.size >= 4) {
+                                            latestOnLassoCompleted(activeLassoPoints.toList())
+                                        }
                                     }
+                                    DrawingTool.ERASER -> Unit
                                 }
-                                else -> Unit
                             }
+                            activeStrokePoints.clear()
+                            activeLassoPoints.clear()
+                            isDrawingLive = false
                         }
-                        activeStrokePoints.clear()
-                        activeLassoPoints.clear()
-                        isDrawingLive = false
                     }
-                }
-        ) {
-            Canvas(modifier = Modifier.fillMaxSize()) {
+            ) {
                 withTransform({
                     translate(left = panOffset.x, top = panOffset.y)
                     scale(scaleX = effectiveScale, scaleY = effectiveScale, pivot = Offset.Zero)
@@ -403,32 +406,34 @@ private fun PinnedAiCardOverlay(
     onDelete: () -> Unit
 ) {
     var expandedSteps by remember(card.id) { mutableStateOf(false) }
+    val latestOnDragDelta by rememberUpdatedState(onDragDelta)
 
     Card(
         modifier = Modifier
             .offset { IntOffset(offsetX, offsetY) }
-            .width(cardWidthDp),
+            .width(cardWidthDp)
+            .pointerInput(card.id) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    down.consume()
+                    while (true) {
+                        val ev = awaitPointerEvent()
+                        val ch = ev.changes.firstOrNull { it.pressed } ?: break
+                        val d = ch.position - ch.previousPosition
+                        if (d != Offset.Zero) {
+                            latestOnDragDelta(d.x, d.y)
+                        }
+                        ch.consume()
+                    }
+                }
+            },
         shape = RoundedCornerShape(14.dp),
         elevation = CardDefaults.cardElevation(defaultElevation = 6.dp),
         colors = CardDefaults.cardColors(containerColor = Color(0xFFF8FAFC))
     ) {
         Column(modifier = Modifier.padding(10.dp)) {
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .pointerInput(card.id) {
-                        awaitEachGesture {
-                            val down = awaitFirstDown()
-                            down.consume()
-                            while (true) {
-                                val ev = awaitPointerEvent()
-                                val ch = ev.changes.firstOrNull { it.pressed } ?: break
-                                val d = ch.position - ch.previousPosition
-                                onDragDelta(d.x, d.y)
-                                ch.consume()
-                            }
-                        }
-                    },
+                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Icon(
@@ -492,9 +497,7 @@ private fun PinnedAiCardOverlay(
                         modifier = Modifier.padding(10.dp)
                     )
                 }
-            }
-
-            if (card.summary.isNotBlank()) {
+            } else if (card.summary.isNotBlank()) {
                 Spacer(Modifier.height(6.dp))
                 RichMathText(
                     text = card.summary,

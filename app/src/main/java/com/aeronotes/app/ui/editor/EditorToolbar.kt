@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -20,16 +21,15 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
+import androidx.compose.material.icons.automirrored.filled.ViewSidebar
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Brush
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Draw
 import androidx.compose.material.icons.filled.GridOn
-import androidx.compose.material.icons.filled.PanTool
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.TouchApp
-import androidx.compose.material.icons.filled.ViewSidebar
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
@@ -113,6 +113,7 @@ fun EditorToolbar(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .statusBarsPadding()
                 .horizontalScroll(rememberScrollState())
                 .padding(horizontal = 10.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -123,7 +124,7 @@ fun EditorToolbar(
             }
 
             IconButton(onClick = onTogglePageRail) {
-                Icon(Icons.Default.ViewSidebar, contentDescription = "Toggle Pages")
+                Icon(Icons.AutoMirrored.Filled.ViewSidebar, contentDescription = "Toggle Pages")
             }
 
             Text(
@@ -198,13 +199,6 @@ fun EditorToolbar(
                     selectedLabelColor = Color.White,
                     selectedLeadingIconColor = Color.White
                 )
-            )
-
-            ToolChip(
-                selected = activeTool == DrawingTool.HAND,
-                onClick = { onSelectTool(DrawingTool.HAND) },
-                icon = { Icon(Icons.Default.PanTool, null, modifier = Modifier.size(18.dp)) },
-                label = "Pan"
             )
 
             Spacer(Modifier.width(4.dp))
