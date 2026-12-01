@@ -30,6 +30,8 @@ class NotesRepository(
 
     fun observePages(notebookId: String): Flow<List<NotePageEntity>> = pageDao.observeForNotebook(notebookId)
 
+    suspend fun getPages(notebookId: String): List<NotePageEntity> = pageDao.getForNotebook(notebookId)
+
     suspend fun getNotebook(notebookId: String): NotebookEntity? = notebookDao.getById(notebookId)
 
     suspend fun createFolder(name: String, colorHex: Long): CourseFolderEntity {

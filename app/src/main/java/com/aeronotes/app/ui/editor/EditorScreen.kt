@@ -108,6 +108,8 @@ fun EditorScreen(
                 onSelectTemplate = viewModel::setPageTemplate,
                 onUndo = viewModel::undo,
                 onRedo = viewModel::redo,
+                onPreviousPage = viewModel::previousPage,
+                onNextPage = viewModel::nextPage,
                 onAddPage = viewModel::addPage,
                 onResetZoom = {
                     zoom = 1f

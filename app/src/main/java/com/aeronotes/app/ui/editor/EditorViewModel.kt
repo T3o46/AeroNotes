@@ -24,7 +24,10 @@ import com.aeronotes.app.data.prefs.UserPreferencesRepository
 import com.aeronotes.app.data.prefs.UserSettings
 import com.aeronotes.app.data.repo.NotesRepository
 import com.aeronotes.app.data.repo.PdfStorageManager
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -83,9 +86,12 @@ class EditorViewModel(
 
     private var userSettings = UserSettings()
     private var loadedPageId: String? = null
+    private var pendingPageIdToSelect: String? = null
+    private var isAddingPage = false
     private val undoStack = ArrayDeque<PageContent>()
     private val redoStack = ArrayDeque<PageContent>()
     private var saveJob: Job? = null
+    private val persistScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var lastCapture: CaptureResult? = null
     private var aiJob: Job? = null
 
@@ -107,11 +113,34 @@ class EditorViewModel(
         }
         viewModelScope.launch {
             repo.observePages(notebookId).collectLatest { pages ->
-                val state = _uiState.value
-                val safeIdx = if (pages.isEmpty()) 0 else state.currentPageIndex.coerceIn(0, pages.lastIndex)
-                val targetPage = pages.getOrNull(safeIdx)
-                val shouldLoadContent = targetPage != null && targetPage.id != loadedPageId
-                if (shouldLoadContent && targetPage != null) {
+                if (pages.isEmpty()) {
+                    loadedPageId = null
+                    _uiState.update { it.copy(pages = emptyList(), currentPageIndex = 0) }
+                    return@collectLatest
+                }
+
+                val pendingId = pendingPageIdToSelect
+                val safeIdx = when {
+                    pendingId != null -> {
+                        val found = pages.indexOfFirst { it.id == pendingId }
+                        if (found >= 0) {
+                            pendingPageIdToSelect = null
+                            found
+                        } else {
+                            _uiState.value.currentPageIndex.coerceIn(0, pages.lastIndex)
+                        }
+                    }
+                    loadedPageId != null -> {
+                        val found = pages.indexOfFirst { it.id == loadedPageId }
+                        if (found >= 0) found
+                        else _uiState.value.currentPageIndex.coerceIn(0, pages.lastIndex)
+                    }
+                    else -> _uiState.value.currentPageIndex.coerceIn(0, pages.lastIndex)
+                }
+
+                val targetPage = pages[safeIdx]
+                val shouldLoadContent = targetPage.id != loadedPageId
+                if (shouldLoadContent) {
                     loadedPageId = targetPage.id
                     undoStack.clear()
                     redoStack.clear()
@@ -157,43 +186,67 @@ class EditorViewModel(
         viewModelScope.launch { prefs.updatePalmRejection(next) }
     }
 
+    fun previousPage() {
+        switchPage(_uiState.value.currentPageIndex - 1)
+    }
+
+    fun nextPage() {
+        switchPage(_uiState.value.currentPageIndex + 1)
+    }
+
     fun switchPage(index: Int) {
         val pages = _uiState.value.pages
         if (index !in pages.indices || index == _uiState.value.currentPageIndex) return
-        flushSaveImmediate()
         val target = pages[index]
-        loadedPageId = target.id
-        undoStack.clear()
-        redoStack.clear()
-        _uiState.update {
-            it.copy(
-                currentPageIndex = index,
-                pageContent = PageContentSerializer.decode(target.contentJson),
-                canUndo = false,
-                canRedo = false,
-                aiPanel = AiPanelState.Hidden,
-                activeLassoHighlightRect = null
-            )
-        }
-    }
-
-    fun addPage() {
-        val currentTemplate = _uiState.value.currentPage?.let { PaperTemplate.fromName(it.template) }
-            ?: PaperTemplate.ENGINEERING_GRAPH
         viewModelScope.launch {
-            flushSaveImmediate()
-            val newPage = repo.addBlankPage(notebookId, currentTemplate)
-            val newIndex = _uiState.value.pages.size
-            loadedPageId = newPage.id
+            saveCurrentPageNow()
+            loadedPageId = target.id
             undoStack.clear()
             redoStack.clear()
             _uiState.update {
                 it.copy(
-                    currentPageIndex = newIndex,
-                    pageContent = PageContent(),
+                    currentPageIndex = index,
+                    pageContent = PageContentSerializer.decode(target.contentJson),
                     canUndo = false,
-                    canRedo = false
+                    canRedo = false,
+                    aiPanel = AiPanelState.Hidden,
+                    activeLassoHighlightRect = null
                 )
+            }
+        }
+    }
+
+    fun addPage() {
+        if (isAddingPage) return
+        isAddingPage = true
+        val currentTemplate = _uiState.value.currentPage?.let { PaperTemplate.fromName(it.template) }
+            ?: PaperTemplate.ENGINEERING_GRAPH
+        viewModelScope.launch {
+            try {
+                saveCurrentPageNow()
+                val newPage = repo.addBlankPage(notebookId, currentTemplate)
+                pendingPageIdToSelect = newPage.id
+                val updatedPages = repo.getPages(notebookId)
+                val targetIdx = updatedPages.indexOfFirst { it.id == newPage.id }
+                    .takeIf { it >= 0 }
+                    ?: updatedPages.lastIndex.coerceAtLeast(0)
+                loadedPageId = newPage.id
+                undoStack.clear()
+                redoStack.clear()
+                _uiState.update {
+                    it.copy(
+                        pages = updatedPages,
+                        currentPageIndex = targetIdx,
+                        pageContent = PageContent(),
+                        canUndo = false,
+                        canRedo = false,
+                        aiPanel = AiPanelState.Hidden,
+                        activeLassoHighlightRect = null,
+                        snackbarMessage = "Added Page ${targetIdx + 1}"
+                    )
+                }
+            } finally {
+                isAddingPage = false
             }
         }
     }
@@ -500,11 +553,18 @@ class EditorViewModel(
         }
     }
 
+    private suspend fun saveCurrentPageNow() {
+        val pageId = loadedPageId ?: return
+        val content = _uiState.value.pageContent
+        saveJob?.cancel()
+        repo.savePageContent(notebookId, pageId, content)
+    }
+
     fun flushSaveImmediate() {
         val pageId = loadedPageId ?: return
         val content = _uiState.value.pageContent
         saveJob?.cancel()
-        viewModelScope.launch {
+        persistScope.launch {
             repo.savePageContent(notebookId, pageId, content)
         }
     }

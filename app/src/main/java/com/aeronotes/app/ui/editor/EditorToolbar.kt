@@ -19,6 +19,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.NavigateBefore
+import androidx.compose.material.icons.automirrored.filled.NavigateNext
 import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.automirrored.filled.ViewSidebar
@@ -98,6 +100,8 @@ fun EditorToolbar(
     onSelectTemplate: (PaperTemplate) -> Unit,
     onUndo: () -> Unit,
     onRedo: () -> Unit,
+    onPreviousPage: () -> Unit,
+    onNextPage: () -> Unit,
     onAddPage: () -> Unit,
     onResetZoom: () -> Unit,
     onOpenSettings: () -> Unit
@@ -270,20 +274,43 @@ fun EditorToolbar(
                 }
             }
 
-            // Page indicator + quick add page
+            // Page indicator + prev/next + quick add page
             Surface(
                 shape = RoundedCornerShape(10.dp),
                 color = MaterialTheme.colorScheme.surfaceVariant
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)
                 ) {
+                    IconButton(
+                        onClick = onPreviousPage,
+                        enabled = currentPageIndex > 0,
+                        modifier = Modifier.size(26.dp)
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.NavigateBefore,
+                            contentDescription = "Previous Page",
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
                     Text(
                         text = "${currentPageIndex + 1}/$pageCount",
                         style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Medium
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.padding(horizontal = 4.dp)
                     )
+                    IconButton(
+                        onClick = onNextPage,
+                        enabled = currentPageIndex < pageCount - 1,
+                        modifier = Modifier.size(26.dp)
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.NavigateNext,
+                            contentDescription = "Next Page",
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
                     IconButton(onClick = onAddPage, modifier = Modifier.size(26.dp)) {
                         Icon(Icons.Default.Add, contentDescription = "Add Page", modifier = Modifier.size(16.dp))
                     }
