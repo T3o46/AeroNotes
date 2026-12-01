@@ -65,6 +65,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.aeronotes.app.BuildConfig
+import com.aeronotes.app.ai.GeminiApiProtocol
 import com.aeronotes.app.ai.GeminiModelCatalog
 import com.aeronotes.app.ai.GeminiModelOption
 import com.aeronotes.app.ai.TokenUsageTier
@@ -240,18 +241,51 @@ fun SettingsScreen(
                             }
                         }
 
+                        val liveApiModels = mergedModels.filter { it.protocol == GeminiApiProtocol.LIVE_WEBSOCKET }
+                        val restApiModels = mergedModels.filter { it.protocol == GeminiApiProtocol.REST_GENERATE_CONTENT }
+
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            mergedModels.forEach { option ->
-                                val usedStats = state.settings.tokenUsageByModel[option.id]
-                                ModelOptionCard(
-                                    option = option,
-                                    selected = modelDraft.trim() == option.id,
-                                    usedStats = usedStats,
-                                    onSelect = {
-                                        modelDraft = option.id
-                                        viewModel.saveModel(option.id)
-                                    }
+                            if (liveApiModels.isNotEmpty()) {
+                                Text(
+                                    text = "Live API Models (Unlimited Daily Quota • WebSocket)",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color(0xFF0E7490)
                                 )
+                                liveApiModels.forEach { option ->
+                                    val usedStats = state.settings.tokenUsageByModel[option.id]
+                                    ModelOptionCard(
+                                        option = option,
+                                        selected = modelDraft.trim() == option.id,
+                                        usedStats = usedStats,
+                                        onSelect = {
+                                            modelDraft = option.id
+                                            viewModel.saveModel(option.id)
+                                        }
+                                    )
+                                }
+                            }
+
+                            if (restApiModels.isNotEmpty()) {
+                                Text(
+                                    text = "Standard API Models (Strict LaTeX JSON)",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.padding(top = 4.dp)
+                                )
+                                restApiModels.forEach { option ->
+                                    val usedStats = state.settings.tokenUsageByModel[option.id]
+                                    ModelOptionCard(
+                                        option = option,
+                                        selected = modelDraft.trim() == option.id,
+                                        usedStats = usedStats,
+                                        onSelect = {
+                                            modelDraft = option.id
+                                            viewModel.saveModel(option.id)
+                                        }
+                                    )
+                                }
                             }
                         }
 
@@ -440,6 +474,20 @@ private fun ModelOptionCard(
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                         )
                     }
+                    if (option.isUnlimitedDaily) {
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = Color(0xFFCFFAFE)
+                        ) {
+                            Text(
+                                text = "Live API • Unlimited/day",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color(0xFF155E75),
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
                     if (option.isRecommended) {
                         Surface(
                             shape = RoundedCornerShape(6.dp),
@@ -468,8 +516,14 @@ private fun ModelOptionCard(
                     }
                 }
                 Text(
-                    text = "${option.id} — ${option.description}",
+                    text = option.bestFor,
                     style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = "${option.id} — ${option.description}",
+                    style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }

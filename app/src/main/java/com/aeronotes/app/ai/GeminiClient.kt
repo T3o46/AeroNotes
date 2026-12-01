@@ -77,7 +77,9 @@ object GeminiResponseParser {
                 return Result.failure(IllegalStateException(msg))
             }
             val modelsArr = root["models"] as? JsonArray ?: return Result.success(emptyList())
-            val excludedSubstrings = listOf("embedding", "imagen", "veo", "aqa", "tts", "robotics", "learnlm")
+            val excludedSubstrings = listOf(
+                "embedding", "imagen", "veo", "aqa", "tts", "robotics", "learnlm", "transcribe", "translate"
+            )
 
             val parsed = modelsArr.mapNotNull { el ->
                 val obj = el as? JsonObject ?: return@mapNotNull null
@@ -90,7 +92,9 @@ object GeminiResponseParser {
                 val methods = (obj["supportedGenerationMethods"] as? JsonArray)
                     ?.mapNotNull { it.jsonPrimitive.content }
                     ?: emptyList()
-                if ("generateContent" !in methods) return@mapNotNull null
+                val supportsRest = "generateContent" in methods
+                val supportsLive = "bidiGenerateContent" in methods
+                if (!supportsRest && !supportsLive) return@mapNotNull null
 
                 val curated = GeminiModelCatalog.findCurated(id)
                 if (curated != null) {
@@ -98,12 +102,19 @@ object GeminiResponseParser {
                 } else {
                     val displayName = obj["displayName"]?.jsonPrimitive?.content?.trim().orEmpty().ifEmpty { id }
                     val desc = obj["description"]?.jsonPrimitive?.content?.trim().orEmpty()
-                        .ifEmpty { "Live model returned by Gemini API." }
+                        .ifEmpty {
+                            if (supportsLive && !supportsRest) "Live WebSocket model returned by Gemini API."
+                            else "Standard model returned by Gemini API."
+                        }
+                    val isLiveOnly = supportsLive && !supportsRest
                     GeminiModelOption(
                         id = id,
                         displayName = displayName,
                         tier = GeminiModelCatalog.inferTierForModel(id),
+                        bestFor = if (isLiveOnly) "Best for: Live API WebSocket solving" else "Best for: General math & note solving",
                         description = desc,
+                        protocol = if (isLiveOnly) GeminiApiProtocol.LIVE_WEBSOCKET else GeminiApiProtocol.REST_GENERATE_CONTENT,
+                        isUnlimitedDaily = isLiveOnly,
                         isFromLiveApi = true
                     )
                 }
@@ -171,6 +182,7 @@ class GeminiClient {
         .build()
 
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
+    private val liveClient = GeminiLiveClient(client)
 
     suspend fun solveRegion(
         apiKey: String,
@@ -184,6 +196,18 @@ class GeminiClient {
     ): Result<AiSolveResponse> = withContext(Dispatchers.IO) {
         if (apiKey.isBlank()) {
             return@withContext Result.failure(IllegalStateException("Gemini API key is missing."))
+        }
+        if (GeminiModelCatalog.isLiveApiModel(model)) {
+            return@withContext liveClient.solveRegion(
+                apiKey = apiKey,
+                model = model,
+                imageBase64 = imageBase64,
+                mimeType = mimeType,
+                mode = mode,
+                aerospaceContext = aerospaceContext,
+                followUpHistory = followUpHistory,
+                followUpQuestion = followUpQuestion
+            )
         }
 
         val url = "https://generativelanguage.googleapis.com/v1beta/models/${model.trim()}:generateContent"
@@ -275,6 +299,9 @@ class GeminiClient {
 
     suspend fun testConnection(apiKey: String, model: String): Result<ConnectionTestResult> = withContext(Dispatchers.IO) {
         if (apiKey.isBlank()) return@withContext Result.failure(IllegalStateException("Enter an API key first."))
+        if (GeminiModelCatalog.isLiveApiModel(model)) {
+            return@withContext liveClient.testConnection(apiKey, model)
+        }
         val modelId = model.trim()
         val url = "https://generativelanguage.googleapis.com/v1beta/models/$modelId:generateContent"
         val payload = buildJsonObject {

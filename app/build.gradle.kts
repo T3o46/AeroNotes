@@ -13,8 +13,8 @@ android {
         applicationId = "com.aeronotes.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 3
-        versionName = "1.1.1"
+        versionCode = 4
+        versionName = "1.2.0"
 
         buildConfigField("String", "GITHUB_OWNER", "\"T3o46\"")
         buildConfigField("String", "GITHUB_REPO", "\"AeroNotes\"")
