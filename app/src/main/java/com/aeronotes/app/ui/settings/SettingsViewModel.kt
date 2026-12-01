@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.aeronotes.app.ai.GeminiClient
+import com.aeronotes.app.ai.GeminiModelOption
 import com.aeronotes.app.data.model.AiStudyMode
 import com.aeronotes.app.data.prefs.UserPreferencesRepository
 import com.aeronotes.app.data.prefs.UserSettings
@@ -39,6 +40,9 @@ data class SettingsUiState(
     val isTestingConnection: Boolean = false,
     val connectionTestResult: String? = null,
     val connectionTestSuccess: Boolean? = null,
+    val liveModels: List<GeminiModelOption> = emptyList(),
+    val isLoadingModels: Boolean = false,
+    val modelsFetchMessage: String? = null,
     val updateState: UpdateUiState = UpdateUiState.Idle
 )
 
@@ -50,19 +54,38 @@ class SettingsViewModel(
 
     private val isTesting = MutableStateFlow(false)
     private val testResult = MutableStateFlow<Pair<Boolean, String>?>(null)
+    private val liveModels = MutableStateFlow<List<GeminiModelOption>>(emptyList())
+    private val isLoadingModels = MutableStateFlow(false)
+    private val modelsFetchMessage = MutableStateFlow<String?>(null)
     private val updateState = MutableStateFlow<UpdateUiState>(UpdateUiState.Idle)
+
+    private data class ModelsState(
+        val live: List<GeminiModelOption>,
+        val loading: Boolean,
+        val msg: String?
+    )
+
+    private val modelsStateFlow = combine(
+        liveModels,
+        isLoadingModels,
+        modelsFetchMessage
+    ) { live, loading, msg -> ModelsState(live, loading, msg) }
 
     val uiState: StateFlow<SettingsUiState> = combine(
         prefs.settings,
         isTesting,
         testResult,
+        modelsStateFlow,
         updateState
-    ) { settings, testing, res, upd ->
+    ) { settings, testing, res, modState, upd ->
         SettingsUiState(
             settings = settings,
             isTestingConnection = testing,
             connectionTestResult = res?.second,
             connectionTestSuccess = res?.first,
+            liveModels = modState.live,
+            isLoadingModels = modState.loading,
+            modelsFetchMessage = modState.msg,
             updateState = upd
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), SettingsUiState())
@@ -100,12 +123,35 @@ class SettingsViewModel(
             prefs.updateApiKey(apiKey)
             prefs.updateModel(model)
             val result = geminiClient.testConnection(apiKey, model)
-            result.onSuccess { msg ->
-                testResult.value = true to msg
+            result.onSuccess { res ->
+                prefs.recordTokenUsage(model, res.usage)
+                testResult.value = true to res.message
             }.onFailure { err ->
                 testResult.value = false to (err.message ?: "Connection failed")
             }
             isTesting.value = false
+        }
+    }
+
+    fun fetchLiveModels(apiKey: String) {
+        viewModelScope.launch {
+            isLoadingModels.value = true
+            modelsFetchMessage.value = null
+            prefs.updateApiKey(apiKey)
+            val result = geminiClient.listAvailableModels(apiKey)
+            result.onSuccess { models ->
+                liveModels.value = models
+                modelsFetchMessage.value = "Loaded ${models.size} live models from Gemini API."
+            }.onFailure { err ->
+                modelsFetchMessage.value = err.message ?: "Could not fetch live models."
+            }
+            isLoadingModels.value = false
+        }
+    }
+
+    fun resetTokenUsage(modelId: String? = null) {
+        viewModelScope.launch {
+            prefs.resetTokenUsage(modelId)
         }
     }
 

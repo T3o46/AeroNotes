@@ -346,6 +346,7 @@ class EditorViewModel(
                 followUpQuestion = trimmed
             )
             result.onSuccess { reply ->
+                prefs.recordTokenUsage(userSettings.geminiModel, reply.usage)
                 _uiState.update {
                     it.copy(
                         aiPanel = current.copy(
@@ -455,6 +456,7 @@ class EditorViewModel(
                 aerospaceContext = userSettings.aerospaceContext
             )
             res.onSuccess { solved ->
+                prefs.recordTokenUsage(userSettings.geminiModel, solved.usage)
                 _uiState.update {
                     it.copy(aiPanel = AiPanelState.Success(capture.bitmap, mode, solved))
                 }

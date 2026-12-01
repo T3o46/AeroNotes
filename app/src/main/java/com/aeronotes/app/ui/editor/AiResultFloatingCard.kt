@@ -61,7 +61,9 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.aeronotes.app.ai.GeminiModelCatalog
 import com.aeronotes.app.data.model.AiStudyMode
+import com.aeronotes.app.data.model.TokenUsage
 import com.aeronotes.app.math.MathFormulaView
 import com.aeronotes.app.math.RichMathText
 
@@ -398,6 +400,10 @@ fun AiResultFloatingCard(
                             }
                         }
 
+                        if (res.usage != null || res.modelId.isNotBlank()) {
+                            TokenUsagePill(modelId = res.modelId, usage = res.usage)
+                        }
+
                         // Follow-up history
                         state.followUps.forEach { msg ->
                             Surface(
@@ -426,6 +432,10 @@ fun AiResultFloatingCard(
                                             fontSize = 13.sp,
                                             color = MaterialTheme.colorScheme.onSurface
                                         )
+                                    }
+                                    if (msg.answer.usage != null) {
+                                        Spacer(Modifier.height(4.dp))
+                                        TokenUsagePill(modelId = msg.answer.modelId, usage = msg.answer.usage)
                                     }
                                 }
                             }
@@ -497,4 +507,30 @@ fun AiResultFloatingCard(
             }
         }
     }
+}
+
+@Composable
+private fun TokenUsagePill(
+    modelId: String,
+    usage: TokenUsage?
+) {
+    val label = buildString {
+        if (modelId.isNotBlank()) append(modelId)
+        if (usage != null && usage.effectiveTotal > 0L) {
+            if (isNotEmpty()) append(" • ")
+            append("${GeminiModelCatalog.formatTokenCount(usage.effectiveTotal)} tokens")
+            append(" (In ${GeminiModelCatalog.formatTokenCount(usage.promptTokens)}")
+            append(" • Out ${GeminiModelCatalog.formatTokenCount(usage.outputTokens)}")
+            if (usage.thoughtsTokens > 0L) {
+                append(" • Think ${GeminiModelCatalog.formatTokenCount(usage.thoughtsTokens)}")
+            }
+            append(")")
+        }
+    }
+    if (label.isBlank()) return
+    Text(
+        text = label,
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant
+    )
 }

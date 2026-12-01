@@ -27,6 +27,36 @@ enum class AiStudyMode(
     )
 }
 
+data class TokenUsage(
+    val promptTokens: Long = 0L,
+    val outputTokens: Long = 0L,
+    val thoughtsTokens: Long = 0L,
+    val totalTokens: Long = 0L
+) {
+    val effectiveTotal: Long
+        get() = if (totalTokens > 0L) totalTokens else (promptTokens + outputTokens + thoughtsTokens)
+}
+
+data class ModelTokenStats(
+    val modelId: String,
+    val requestCount: Int = 0,
+    val promptTokens: Long = 0L,
+    val outputTokens: Long = 0L,
+    val thoughtsTokens: Long = 0L,
+    val totalTokens: Long = 0L,
+    val lastUsedAt: Long = 0L
+) {
+    fun addUsage(usage: TokenUsage, timestamp: Long = System.currentTimeMillis()): ModelTokenStats =
+        copy(
+            requestCount = requestCount + 1,
+            promptTokens = promptTokens + usage.promptTokens,
+            outputTokens = outputTokens + usage.outputTokens,
+            thoughtsTokens = thoughtsTokens + usage.thoughtsTokens,
+            totalTokens = totalTokens + usage.effectiveTotal,
+            lastUsedAt = timestamp
+        )
+}
+
 data class AiStep(
     val title: String,
     val explanation: String,
@@ -38,7 +68,9 @@ data class AiSolveResponse(
     val answerLatex: String,
     val plainSummary: String,
     val steps: List<AiStep>,
-    val engineeringNote: String = ""
+    val engineeringNote: String = "",
+    val modelId: String = "",
+    val usage: TokenUsage? = null
 )
 
 data class AiFollowUpMessage(

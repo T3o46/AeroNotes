@@ -4,6 +4,7 @@ import com.aeronotes.app.data.model.AiFollowUpMessage
 import com.aeronotes.app.data.model.AiSolveResponse
 import com.aeronotes.app.data.model.AiStep
 import com.aeronotes.app.data.model.AiStudyMode
+import com.aeronotes.app.data.model.TokenUsage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -14,6 +15,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -27,7 +29,21 @@ object GeminiResponseParser {
         isLenient = true
     }
 
-    fun parseApiResponse(rawBody: String): Result<AiSolveResponse> {
+    fun parseUsageMetadata(root: JsonObject): TokenUsage? {
+        val meta = root["usageMetadata"] as? JsonObject ?: return null
+        val prompt = meta["promptTokenCount"]?.jsonPrimitive?.longOrNull ?: 0L
+        val output = meta["candidatesTokenCount"]?.jsonPrimitive?.longOrNull ?: 0L
+        val thoughts = meta["thoughtsTokenCount"]?.jsonPrimitive?.longOrNull ?: 0L
+        val total = meta["totalTokenCount"]?.jsonPrimitive?.longOrNull ?: (prompt + output + thoughts)
+        return TokenUsage(
+            promptTokens = prompt,
+            outputTokens = output,
+            thoughtsTokens = thoughts,
+            totalTokens = total
+        )
+    }
+
+    fun parseApiResponse(rawBody: String, modelId: String = ""): Result<AiSolveResponse> {
         return try {
             val root = json.parseToJsonElement(rawBody).jsonObject
             val errorObj = root["error"]?.jsonObject
@@ -36,6 +52,7 @@ object GeminiResponseParser {
                 return Result.failure(IllegalStateException(msg))
             }
 
+            val usage = parseUsageMetadata(root)
             val candidates = root["candidates"]?.jsonArray
             val firstCandidate = candidates?.firstOrNull()?.jsonObject
                 ?: return Result.failure(IllegalStateException("Empty response from Gemini"))
@@ -45,7 +62,53 @@ object GeminiResponseParser {
                 ?.trim()
                 ?: return Result.failure(IllegalStateException("No text returned by Gemini"))
 
-            Result.success(parseModelJsonText(text))
+            Result.success(parseModelJsonText(text).copy(modelId = modelId, usage = usage))
+        } catch (t: Throwable) {
+            Result.failure(t)
+        }
+    }
+
+    fun parseModelsList(rawBody: String): Result<List<GeminiModelOption>> {
+        return try {
+            val root = json.parseToJsonElement(rawBody).jsonObject
+            val errorObj = root["error"]?.jsonObject
+            if (errorObj != null) {
+                val msg = errorObj["message"]?.jsonPrimitive?.content ?: "Failed to list models"
+                return Result.failure(IllegalStateException(msg))
+            }
+            val modelsArr = root["models"] as? JsonArray ?: return Result.success(emptyList())
+            val excludedSubstrings = listOf("embedding", "imagen", "veo", "aqa", "tts", "robotics", "learnlm")
+
+            val parsed = modelsArr.mapNotNull { el ->
+                val obj = el as? JsonObject ?: return@mapNotNull null
+                val rawName = obj["name"]?.jsonPrimitive?.content ?: return@mapNotNull null
+                val id = rawName.removePrefix("models/").trim()
+                if (id.isEmpty()) return@mapNotNull null
+                val lower = id.lowercase()
+                if (excludedSubstrings.any { it in lower }) return@mapNotNull null
+
+                val methods = (obj["supportedGenerationMethods"] as? JsonArray)
+                    ?.mapNotNull { it.jsonPrimitive.content }
+                    ?: emptyList()
+                if ("generateContent" !in methods) return@mapNotNull null
+
+                val curated = GeminiModelCatalog.findCurated(id)
+                if (curated != null) {
+                    curated.copy(isFromLiveApi = true)
+                } else {
+                    val displayName = obj["displayName"]?.jsonPrimitive?.content?.trim().orEmpty().ifEmpty { id }
+                    val desc = obj["description"]?.jsonPrimitive?.content?.trim().orEmpty()
+                        .ifEmpty { "Live model returned by Gemini API." }
+                    GeminiModelOption(
+                        id = id,
+                        displayName = displayName,
+                        tier = GeminiModelCatalog.inferTierForModel(id),
+                        description = desc,
+                        isFromLiveApi = true
+                    )
+                }
+            }
+            Result.success(parsed)
         } catch (t: Throwable) {
             Result.failure(t)
         }
@@ -94,6 +157,11 @@ object GeminiResponseParser {
         return withoutStart.removeSuffix("```").trim()
     }
 }
+
+data class ConnectionTestResult(
+    val message: String,
+    val usage: TokenUsage?
+)
 
 class GeminiClient {
     private val client = OkHttpClient.Builder()
@@ -198,16 +266,17 @@ class GeminiClient {
                         IllegalStateException(parsedErr ?: "HTTP ${response.code}: ${response.message}")
                     )
                 }
-                GeminiResponseParser.parseApiResponse(body)
+                GeminiResponseParser.parseApiResponse(body, model.trim())
             }
         } catch (t: Throwable) {
             Result.failure(t)
         }
     }
 
-    suspend fun testConnection(apiKey: String, model: String): Result<String> = withContext(Dispatchers.IO) {
+    suspend fun testConnection(apiKey: String, model: String): Result<ConnectionTestResult> = withContext(Dispatchers.IO) {
         if (apiKey.isBlank()) return@withContext Result.failure(IllegalStateException("Enter an API key first."))
-        val url = "https://generativelanguage.googleapis.com/v1beta/models/${model.trim()}:generateContent"
+        val modelId = model.trim()
+        val url = "https://generativelanguage.googleapis.com/v1beta/models/$modelId:generateContent"
         val payload = buildJsonObject {
             put("contents", buildJsonArray {
                 add(buildJsonObject {
@@ -228,10 +297,37 @@ class GeminiClient {
             client.newCall(request).execute().use { response ->
                 val body = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
+                    val err = GeminiResponseParser.parseApiResponse(body, modelId).exceptionOrNull()?.message
+                    return@withContext Result.failure(IllegalStateException(err ?: "HTTP ${response.code}"))
+                }
+                val usage = runCatching {
+                    val root = Json { ignoreUnknownKeys = true; isLenient = true }.parseToJsonElement(body).jsonObject
+                    GeminiResponseParser.parseUsageMetadata(root)
+                }.getOrNull()
+                Result.success(ConnectionTestResult("Connected to $modelId successfully!", usage))
+            }
+        } catch (t: Throwable) {
+            Result.failure(t)
+        }
+    }
+
+    suspend fun listAvailableModels(apiKey: String): Result<List<GeminiModelOption>> = withContext(Dispatchers.IO) {
+        if (apiKey.isBlank()) return@withContext Result.failure(IllegalStateException("Enter an API key first."))
+        val url = "https://generativelanguage.googleapis.com/v1beta/models?pageSize=100"
+        val request = Request.Builder()
+            .url(url)
+            .addHeader("x-goog-api-key", apiKey.trim())
+            .get()
+            .build()
+
+        try {
+            client.newCall(request).execute().use { response ->
+                val body = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
                     val err = GeminiResponseParser.parseApiResponse(body).exceptionOrNull()?.message
                     return@withContext Result.failure(IllegalStateException(err ?: "HTTP ${response.code}"))
                 }
-                Result.success("Connected to $model successfully!")
+                GeminiResponseParser.parseModelsList(body)
             }
         } catch (t: Throwable) {
             Result.failure(t)

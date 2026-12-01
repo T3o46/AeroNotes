@@ -1,13 +1,14 @@
 package com.aeronotes.app.ai
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class GeminiResponseParserTest {
 
     @Test
-    fun parsesValidGeminiResponseJson() {
+    fun parsesValidGeminiResponseJsonAndUsageMetadata() {
         val raw = """
             {
               "candidates": [
@@ -20,16 +21,62 @@ class GeminiResponseParserTest {
                     ]
                   }
                 }
-              ]
+              ],
+              "usageMetadata": {
+                "promptTokenCount": 512,
+                "candidatesTokenCount": 240,
+                "thoughtsTokenCount": 180,
+                "totalTokenCount": 932
+              }
             }
         """.trimIndent()
 
-        val result = GeminiResponseParser.parseApiResponse(raw)
+        val result = GeminiResponseParser.parseApiResponse(raw, "gemini-4-hydrogen")
         assertTrue(result.isSuccess)
         val parsed = result.getOrThrow()
         assertEquals("Multiplied 2x2 matrices.", parsed.plainSummary)
         assertEquals(1, parsed.steps.size)
         assertEquals("Used in 2D rotation transforms.", parsed.engineeringNote)
+        assertEquals("gemini-4-hydrogen", parsed.modelId)
+        assertNotNull(parsed.usage)
+        assertEquals(512L, parsed.usage?.promptTokens)
+        assertEquals(240L, parsed.usage?.outputTokens)
+        assertEquals(180L, parsed.usage?.thoughtsTokens)
+        assertEquals(932L, parsed.usage?.totalTokens)
+    }
+
+    @Test
+    fun parsesLiveModelsListAndFiltersNonGenerateContent() {
+        val raw = """
+            {
+              "models": [
+                {
+                  "name": "models/gemini-4-hydrogen",
+                  "displayName": "Gemini 4 Hydrogen",
+                  "supportedGenerationMethods": ["generateContent", "countTokens"]
+                },
+                {
+                  "name": "models/gemini-4-carbon",
+                  "displayName": "Gemini 4 Carbon",
+                  "supportedGenerationMethods": ["generateContent"]
+                },
+                {
+                  "name": "models/text-embedding-004",
+                  "displayName": "Text Embedding",
+                  "supportedGenerationMethods": ["embedContent"]
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val result = GeminiResponseParser.parseModelsList(raw)
+        assertTrue(result.isSuccess)
+        val models = result.getOrThrow()
+        assertEquals(2, models.size)
+        assertEquals("gemini-4-hydrogen", models[0].id)
+        assertEquals(TokenUsageTier.LOW, models[0].tier)
+        assertEquals("gemini-4-carbon", models[1].id)
+        assertEquals(TokenUsageTier.VERY_HIGH, models[1].tier)
     }
 
     @Test
